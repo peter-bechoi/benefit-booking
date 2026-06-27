@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>쿠팡 혜택 신청 시스템</title>
+<script src="https://unpkg.com/react@18.2.0/umd/react.development.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.development.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone@7.23.5/babel.min.js"></script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#f7f8fa;--surface:#fff;--s2:#f0f2f5;
+  --border:#e2e6eb;--text:#111827;--t2:#6b7280;--t3:#9ca3af;
+  --accent:#ef6c00;--al:#fff3e0;
+  --ok:#16a34a;--okl:#dcfce7;
+  --warn:#d97706;--warnl:#fef3c7;
+  --err:#dc2626;--errl:#fee2e2;
+  --r:8px;--rl:14px;
+  --sh:0 2px 8px rgba(0,0,0,.09);--shl:0 8px 28px rgba(0,0,0,.13);
+}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.5}
+button{font-family:inherit;cursor:pointer;border:none;outline:none}
+input,select{font-family:inherit;outline:none}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+
+const { useState, useEffect, useContext, createContext } = React;
+
+// ── 초기 데이터 ──
+const USERS0 = [
+  {id:'admin',pw:'admin1234',role:'admin',vid:null,status:'approved'},
+  {id:'test1',pw:'1234',role:'vendor',vid:'V001',status:'approved'},
+  {id:'test2',pw:'1234',role:'vendor',vid:'V002',status:'approved'},
+  {id:'test3',pw:'1234',role:'vendor',vid:'V003',status:'approved'},
+  {id:'greenshop',pw:'1234',role:'vendor',vid:'V004',status:'pending'},
+];
+const VENDORS0 = [
+  {vid:'V001',name:'스마트테크',grade:'platinum',color:'green',c1:{q100:1,q50:2}},
+  {vid:'V002',name:'블루마켓',grade:'gold',color:'green',c1:{q100:1,q50:1}},
+  {vid:'V003',name:'레드스토어',grade:'silver',color:'orange',c1:{q100:0,q50:1}},
+  {vid:'V004',name:'그린샵',grade:'bronze',color:'green',c1:null},
+];
+const SCHED0 = {
+  gradeOpen: {
+    platinum: {s:'2025-07-01T10:00', e:'2025-07-05T23:59'},
+    gold:     {s:'2025-07-02T10:00', e:'2025-07-05T23:59'},
+    goldlite: {s:'2025-07-02T10:00', e:'2025-07-05T23:59'},
+    silver:   {s:'2025-07-03T10:00', e:'2025-07-05T23:59'},
+    bronze:   {s:'', e:''},
+  },
+  slots:[
+    {date:'2025-07-20',grades:['platinum'],max:4},
+    {date:'2025-07-21',grades:['platinum'],max:4},
+    {date:'2025-07-22',grades:['platinum','gold','goldlite','silver'],max:2},
+    {date:'2025-07-23',grades:['platinum','gold','goldlite','silver'],max:4},
+    {date:'2025-07-24',grades:['platinum','gold','goldlite','silver'],max:4},
+  ]
+};
+
+// ── DB (localStorage) ──
+function initDB() {
+  // 계정 변경 시 강제 리셋 (버전 키로 관리)
+  if (localStorage.getItem('bb_ver') !== '2') {
+    localStorage.setItem('bb_u', JSON.stringify(USERS0));
+    localStorage.setItem('bb_ver', '2');
+  }
+  if (!localStorage.getItem('bb_v')) localStorage.setItem('bb_v', JSON.stringify(VENDORS0));
+  // 스케줄 구조 변경 시 gradeOpen 없으면 리셋
+  const s = localStorage.getItem('bb_s');
+  if (!s || !JSON.parse(s).gradeOpen) localStorage.setItem('bb_s', JSON.stringify(SCHED0));
+  if (!localStorage.getItem('bb_a')) localStorage.setItem('bb_a', JSON.stringify([]));
+}
+const db = {
+  users: () => JSON.parse(localStorage.getItem('bb_u') || '[]'),
+  setUsers: v => localStorage.setItem('bb_u', JSON.stringify(v)),
+  vendors: () => JSON.parse(localStorage.getItem('bb_v') || '[]'),
+  setVendors: v => localStorage.setItem('bb_v', JSON.stringify(v)),
+  sched: () => JSON.parse(localStorage.getItem('bb_s') || '{}'),
+  setSched: v => localStorage.setItem('bb_s', JSON.stringify(v)),
+  apps: () => JSON.parse(localStorage.getItem('bb_a') || '[]'),
+  setApps: v => localStorage.setItem('bb_a', JSON.stringify(v)),
+};
+
+function slotInfo(date) {
+  const s = db.sched();
+  const day = (s.slots || []).find(x => x.date === date);
+  if (!day) return null;
+  const max = day.max || 4;
+  const apps = db.apps().filter(a => a.date === date);
+  const used = apps.reduce((n, a) => n + (a.type === '100%' ? 2 : 1), 0);
+  return { max, used, rem: max - used, full: used >= max, ok100: max - used >= 2, ok50: max - used >= 1, apps };
+}
+
+// ── 날짜 포맷 ──
+const DOW = ['일','월','화','수','목','금','토'];
+function fmtDate(s) {
+  const d = new Date(s + 'T00:00:00');
+  return (d.getMonth()+1) + '월 ' + d.getDate() + '일 (' + DOW[d.getDay()] + ')';
+}
+function fmtDT(iso) {
+  const d = new Date(iso);
+  return (d.getMonth()+1) + '/' + String(d.getDate()).padStart(2,'0') + ' ' +
+    String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+}
+function toDS(d) {
+  return d.getFullYear() + '-' +
+    String(d.getMonth()+1).padStart(2,'0') + '-' +
+    String(d.getDate()).padStart(2,'0');
+}
+
+// ── 등급 설정 ──
+const GRADE = {
+  platinum:{label:'Platinum',c:'#7c3aed',bg:'#f3f0ff'},
+  gold:{label:'Gold',c:'#d97706',bg:'#fffbeb'},
+  goldlite:{label:'Gold Lite',c:'#f59e0b',bg:'#fff9eb'},
+  silver:{label:'Silver',c:'#6b7280',bg:'#f3f4f6'},
+  bronze:{label:'Bronze',c:'#92400e',bg:'#fdf4ee'},
+};
+const ACHIEVE = {
+  green:{label:'Green (달성)',c:'#16a34a',bg:'#dcfce7'},
+  orange:{label:'Orange (미달)',c:'#d97706',bg:'#fef3c7'},
+  red:{label:'Red (미달)',c:'#dc2626',bg:'#fee2e2'},
+};
+
+// ── Auth Context ──
+const AC = createContext(null);
+function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [vendor, setVendor] = useState(null);
+
+  useEffect(() => {
+    const s = sessionStorage.getItem('bb_sess');
+    if (s) {
+      const p = JSON.parse(s);
+      setUser(p.u);
+      setVendor(p.v);
+    }
+  }, []);
+
+  function login(id, pw) {
+    const u = db.users().find(x => x.id === id && x.pw === pw);
+    if (!u) return { ok: false, msg: '아이디 또는 비밀번호가 올바르지 않습니다.' };
+    if (u.status === 'pending') return { ok: false, msg: '관리자 승인 대기 중입니다.' };
+    if (u.status === 'rejected') return { ok: false, msg: '가입이 거절되었습니다.' };
+    const v = u.vid ? db.vendors().find(x => x.vid === u.vid) : null;
+    setUser(u); setVendor(v);
+    sessionStorage.setItem('bb_sess', JSON.stringify({ u, v }));
+    return { ok: true };
+  }
+
+  function logout() {
+    setUser(null); setVendor(null);
+    sessionStorage.removeItem('bb_sess');
+  }
+
+  return React.createElement(AC.Provider, { value: { user, vendor, login, logout } }, children);
+}
+function useAuth() { return useContext(AC); }
+
+// ── 공통 컴포넌트 ──
+function Btn({ onClick, disabled, style, children }) {
+  return React.createElement('button', {
+    onClick, disabled,
+    style: { cursor: disabled ? 'not-allowed' : 'pointer', ...style }
+  }, children);
+}
+
+function Modal({ onClose, children }) {
+  return React.createElement('div', {
+    onClick: e => { if (e.target === e.currentTarget) onClose(); },
+    style: {
+      position:'fixed', inset:0, background:'rgba(0,0,0,.45)',
+      display:'flex', alignItems:'center', justifyContent:'center', zIndex:200
+    }
+  },
+    React.createElement('div', {
+      style: {
+        background:'#fff', borderRadius: 'var(--rl)', padding:28,
+        width:380, maxWidth:'92vw', boxShadow:'var(--shl)'
+      }
+    }, children)
+  );
+}
+
+function Toast({ msg, isErr }) {
+  return React.createElement('div', {
+    style: {
+      position:'fixed', bottom:32, left:'50%', transform:'translateX(-50%)',
+      background: isErr ? 'var(--err)' : '#111827',
+      color:'#fff', padding:'12px 24px', borderRadius:'var(--r)',
+      fontSize:13, fontWeight:600, boxShadow:'var(--shl)', zIndex:300, whiteSpace:'nowrap'
+    }
+  }, msg);
+}
+
+function useToast() {
+  const [toast, setToast] = useState(null);
+  function show(msg, isErr) {
+    setToast({ msg, isErr });
+    setTimeout(() => setToast(null), 2800);
+  }
+  return [toast, show];
+}
+
+// ── 로그인 ──
+function LoginPage({ onDone }) {
+  const { login } = useAuth();
+  const [tab, setTab] = useState('login');
+  const [form, setForm] = useState({ id:'', pw:'', name:'' });
+  const [err, setErr] = useState('');
+  const [ok, setOk] = useState(false);
+
+  function set(k) { return e => setForm(f => ({ ...f, [k]: e.target.value })); }
+
+  function doLogin(e) {
+    e.preventDefault(); setErr('');
+    const r = login(form.id, form.pw);
+    if (r.ok) onDone(); else setErr(r.msg);
+  }
+
+  function doRegister(e) {
+    e.preventDefault(); setErr('');
+    const users = db.users();
+    if (users.find(u => u.id === form.id)) { setErr('이미 사용 중인 아이디입니다.'); return; }
+    users.push({ id: form.id, pw: form.pw, role:'vendor', vid:null, name: form.name, status:'pending' });
+    db.setUsers(users);
+    setOk(true);
+  }
+
+  const inp = { border:'1.5px solid var(--border)', borderRadius: 'var(--r)', padding:'10px 12px', fontSize:14, width:'100%', background:'#fff' };
+  const sub = { background:'var(--accent)', color:'#fff', width:'100%', padding:12, borderRadius: 'var(--r)', fontWeight:700, fontSize:14, marginTop:4 };
+
+  return React.createElement('div', {
+    style: { minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center',
+      background:'linear-gradient(135deg,#f7f8fa,#e2e8f0)', padding:16 }
+  },
+    React.createElement('div', {
+      style: { background:'#fff', borderRadius:'var(--rl)', boxShadow:'var(--shl)', padding:'40px 36px', width:'100%', maxWidth:400 }
+    },
+      // Logo
+      React.createElement('div', { style: { display:'flex', alignItems:'center', gap:12, marginBottom:32 } },
+        React.createElement('span', { style: { width:44, height:44, background:'var(--accent)', color:'#fff', borderRadius:10,
+          display:'flex', alignItems:'center', justifyContent:'center', fontWeight:700, fontSize:15 } }, 'CP'),
+        React.createElement('div', null,
+          React.createElement('div', { style: { fontWeight:700, fontSize:16 } }, '혜택 신청 시스템'),
+          React.createElement('div', { style: { fontSize:11, color:'var(--t3)', marginTop:2 } }, 'Coupang Advertising Benefits')
+        )
+      ),
+      // Tabs
+      React.createElement('div', { style: { display:'flex', borderBottom:'2px solid var(--border)', marginBottom:24 } },
+        ['login','register'].map(t =>
+          React.createElement('button', {
+            key: t,
+            onClick: () => { setTab(t); setErr(''); setOk(false); },
+            style: { flex:1, padding:'10px 0', background:'none',
+              color: tab===t ? 'var(--accent)' : 'var(--t2)',
+              fontWeight: tab===t ? 700 : 500, fontSize:14,
+              borderBottom: tab===t ? '2px solid var(--accent)' : '2px solid transparent', marginBottom:-2 }
+          }, t === 'login' ? '로그인' : '회원가입')
+        )
+      ),
+      // Content
+      tab === 'login' ?
+        React.createElement('form', { onSubmit: doLogin, style: { display:'flex', flexDirection:'column', gap:14 } },
+          React.createElement('div', null,
+            React.createElement('label', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:5 } }, '아이디'),
+            React.createElement('input', { style: inp, value: form.id, placeholder:'아이디', onChange: set('id'), required: true })
+          ),
+          React.createElement('div', null,
+            React.createElement('label', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:5 } }, '비밀번호'),
+            React.createElement('input', { style: inp, type:'password', value: form.pw, placeholder:'비밀번호', onChange: set('pw'), required: true })
+          ),
+          err ? React.createElement('div', { style: { background:'var(--errl)', color:'var(--err)', padding:'10px 12px', borderRadius:'var(--r)', fontSize:13 } }, err) : null,
+          React.createElement('button', { type:'submit', style: sub }, '로그인'),
+          React.createElement('div', { style: { fontSize:11, color:'var(--t3)', textAlign:'center', lineHeight:1.7 } },
+            '테스트: admin/admin1234 | test1/1234 | test2/1234'
+          )
+        )
+      : ok ?
+        React.createElement('div', { style: { textAlign:'center', padding:'24px 0' } },
+          React.createElement('div', { style: { fontSize:40, marginBottom:12 } }, '\u2705'),
+          React.createElement('div', { style: { fontWeight:700, marginBottom:6 } }, '가입 신청 완료'),
+          React.createElement('div', { style: { color:'var(--t2)', fontSize:13 } }, '관리자 승인 후 로그인이 가능합니다.'),
+          React.createElement('button', { onClick: () => { setTab('login'); setOk(false); }, style: { ...sub, marginTop:20 } }, '로그인으로 이동')
+        )
+      :
+        React.createElement('form', { onSubmit: doRegister, style: { display:'flex', flexDirection:'column', gap:14 } },
+          React.createElement('div', null,
+            React.createElement('label', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:5 } }, '업체명'),
+            React.createElement('input', { style: inp, value: form.name, placeholder:'업체명', onChange: set('name'), required: true })
+          ),
+          React.createElement('div', null,
+            React.createElement('label', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:5 } }, '아이디'),
+            React.createElement('input', { style: inp, value: form.id, placeholder:'아이디', onChange: set('id'), required: true })
+          ),
+          React.createElement('div', null,
+            React.createElement('label', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:5 } }, '비밀번호'),
+            React.createElement('input', { style: inp, type:'password', value: form.pw, placeholder:'비밀번호', onChange: set('pw'), required: true })
+          ),
+          err ? React.createElement('div', { style: { background:'var(--errl)', color:'var(--err)', padding:'10px 12px', borderRadius:'var(--r)', fontSize:13 } }, err) : null,
+          React.createElement('button', { type:'submit', style: sub }, '가입 신청')
+        )
+    )
+  );
+}
+
+// ── 벤더 페이지 ──
+function VendorPage({ onLogout }) {
+  const { vendor } = useAuth();
+  const [month, setMonth] = useState(new Date(2025, 6, 1));
+  const [sel, setSel] = useState(null);
+  const [stype, setStype] = useState(null);
+  const [myApps, setMyApps] = useState([]);
+  const [confModal, setConfModal] = useState(null);
+  const [canxModal, setCanxModal] = useState(null);
+  const [toast, showToast] = useToast();
+  const [tick, setTick] = useState(0);
+
+  function refresh() { setMyApps(db.apps().filter(a => a.vid === vendor.vid)); setTick(t => t+1); }
+  useEffect(() => { refresh(); }, []);
+
+  const grade = GRADE[vendor.grade] || GRADE.silver;
+  const ach = ACHIEVE[vendor.color] || ACHIEVE.orange;
+  const canApply = vendor.color === 'green';
+  // 오픈 기간 체크 (벤더 사이드바/안내 배너용)
+  function getOpenPeriod() {
+    const go = db.sched().gradeOpen || {};
+    return go[vendor.grade] || null;
+  }
+  const openPeriod = getOpenPeriod();
+  const isInOpenPeriod = !openPeriod || !openPeriod.s || !openPeriod.e
+    ? true
+    : (new Date() >= new Date(openPeriod.s) && new Date() <= new Date(openPeriod.e));
+
+  // Calendar
+  const y = month.getFullYear(), mo = month.getMonth();
+  const firstDow = new Date(y, mo, 1).getDay();
+  const daysInMo = new Date(y, mo+1, 0).getDate();
+  const days = Array.from({ length: daysInMo }, (_, i) => new Date(y, mo, i+1));
+
+  function getDay(date) {
+    const ds = toDS(date);
+    return (db.sched().slots || []).find(s => s.date === ds);
+  }
+  function isOpenPeriodOk() {
+    const go = db.sched().gradeOpen || {};
+    const period = go[vendor.grade];
+    if (!period || !period.s || !period.e) return true;
+    const now = new Date();
+    return now >= new Date(period.s) && now <= new Date(period.e);
+  }
+  function isGradeOk(date) {
+    const day = getDay(date);
+    if (!day) return false;
+    if (!day.grades.includes(vendor.grade)) return false;
+    return isOpenPeriodOk();
+  }
+  function myForDate(date) {
+    return myApps.filter(a => a.date === toDS(date));
+  }
+
+  function clickDay(date) {
+    if (!canApply) return;
+    const day = getDay(date);
+    if (!day || !isGradeOk(date)) return;
+    const info = slotInfo(toDS(date));
+    if (!info) return;
+    const mine = myForDate(date);
+    if (mine.length > 0) { setCanxModal({ date: toDS(date), apps: mine }); return; }
+    if (info.full) return;
+    setSel(toDS(date)); setStype(null);
+  }
+
+  function applyBtn() {
+    if (!sel || !stype) return;
+    const info = slotInfo(sel);
+    if (stype === '100%' && !info.ok100) { showToast('100% 구좌 슬롯이 부족합니다.', true); return; }
+    if (stype === '50%' && !info.ok50) { showToast('50% 구좌 슬롯이 부족합니다.', true); return; }
+    if (!vendor.c1) { showToast('신청 가능한 한도가 없습니다.', true); return; }
+    const my = myApps;
+    if (stype === '100%' && my.filter(a => a.type === '100%').length >= vendor.c1.q100) {
+      showToast('100% 구좌 한도를 초과했습니다.', true); return;
+    }
+    if (stype === '50%' && my.filter(a => a.type === '50%').length >= vendor.c1.q50) {
+      showToast('50% 구좌 한도를 초과했습니다.', true); return;
+    }
+    setConfModal({ date: sel, type: stype });
+  }
+
+  function doApply() {
+    const apps = db.apps();
+    apps.push({ id: Date.now()+'', vid: vendor.vid, name: vendor.name, date: confModal.date, type: confModal.type, at: new Date().toISOString() });
+    db.setApps(apps);
+    setConfModal(null); setSel(null); setStype(null);
+    refresh(); showToast('신청이 완료되었습니다!', false);
+  }
+
+  function doCancel(id) {
+    db.setApps(db.apps().filter(a => a.id !== id));
+    setCanxModal(null); refresh(); showToast('신청이 취소되었습니다.', false);
+  }
+
+  const selInfo = sel ? slotInfo(sel) : null;
+
+  // Sidebar styles
+  const SB = { width:220, background:'var(--surface)', borderRight:'1px solid var(--border)',
+    display:'flex', flexDirection:'column', position:'sticky', top:0, height:'100vh', flexShrink:0 };
+
+  // Calendar cell
+  function CalCell({ date }) {
+    const ds = toDS(date);
+    const day = getDay(date);
+    const grOk = isGradeOk(date);
+    const info = day ? slotInfo(ds) : null;
+    const mine = myForDate(date);
+    const hasMine = mine.length > 0;
+    const isSel = sel === ds;
+    const dow = date.getDay();
+    const clickable = day && grOk && canApply;
+
+    let bg = 'transparent', border = 'transparent', numC = 'var(--t3)';
+    if (day && grOk) {
+      numC = dow === 0 ? '#ef4444' : dow === 6 ? '#3b82f6' : 'var(--text)';
+      if (hasMine) { bg = 'var(--al)'; border = 'var(--accent)'; }
+      else if (info && info.full) { bg = '#f9fafb'; border = 'var(--border)'; }
+      else if (isSel) { bg = 'var(--al)'; border = 'var(--accent)'; }
+      else { bg = '#fff'; border = 'var(--border)'; }
+    }
+
+    return React.createElement('div', {
+      onClick: () => clickDay(date),
+      style: { borderRadius:'var(--r)', padding:'6px 5px', minHeight:60, cursor: clickable ? 'pointer' : 'default',
+        border: '1.5px solid ' + border, background: bg, transition:'all .12s' }
+    },
+      React.createElement('span', { style: { fontSize:12, fontWeight:600, color: numC, display:'block', marginBottom:3 } }, date.getDate()),
+      day && grOk ? (
+        hasMine ?
+          React.createElement('span', { style: { fontSize:9, fontWeight:700, color:'var(--accent)', background:'rgba(239,108,0,.12)', padding:'1px 4px', borderRadius:3 } }, '신청완료')
+        : info && info.full ?
+          React.createElement('span', { style: { fontSize:9, color:'var(--t3)', background:'var(--s2)', padding:'1px 4px', borderRadius:3, fontWeight:600 } }, '마감')
+        :
+          React.createElement('div', { style: { display:'flex', flexDirection:'column', gap:2, marginTop:2 } },
+            React.createElement('div', { style: { height:4, borderRadius:2, background: info && info.used >= 2 ? '#d1d5db' : '#bfdbfe', width:'100%' } }),
+            React.createElement('div', { style: { display:'flex', gap:1 } },
+              React.createElement('div', { style: { height:4, borderRadius:2, flex:1, background: info && info.rem < 1 ? '#d1d5db' : '#bbf7d0' } }),
+              React.createElement('div', { style: { height:4, borderRadius:2, flex:1, background: info && info.rem < 2 ? '#d1d5db' : '#bbf7d0' } })
+            )
+          )
+      ) : null
+    );
+  }
+
+  return React.createElement('div', { style: { display:'flex', minHeight:'100vh' } },
+    // Sidebar
+    React.createElement('aside', { style: SB },
+      React.createElement('div', { style: { flex:1, overflowY:'auto', padding:'20px 0' } },
+        React.createElement('div', { style: { display:'flex', alignItems:'center', gap:10, padding:'0 16px', marginBottom:20 } },
+          React.createElement('span', { style: { width:32, height:32, background:'var(--accent)', color:'#fff', borderRadius:8, display:'flex', alignItems:'center', justifyContent:'center', fontWeight:700, fontSize:12 } }, 'CP'),
+          React.createElement('span', { style: { fontWeight:700, fontSize:15 } }, '혜택 신청')
+        ),
+        React.createElement('div', { style: { margin:'0 12px 20px', background:'var(--bg)', borderRadius:'var(--r)', padding:'14px 12px' } },
+          React.createElement('div', { style: { fontWeight:700, fontSize:14, marginBottom:8 } }, vendor.name),
+          React.createElement('div', { style: { display:'flex', gap:6, flexWrap:'wrap' } },
+            React.createElement('span', { style: { fontSize:11, fontWeight:600, padding:'3px 8px', borderRadius:20, color: grade.c, background: grade.bg } }, grade.label),
+            React.createElement('span', { style: { fontSize:11, fontWeight:600, padding:'3px 8px', borderRadius:20, color: ach.c, background: ach.bg } }, ach.label)
+          ),
+          !canApply ? React.createElement('div', { style: { marginTop:10, background:'var(--warnl)', color:'var(--warn)', fontSize:11, padding:'8px 10px', borderRadius:6, lineHeight:1.4 } }, '\u26a0\ufe0f 약정 미달성으로 신청이 제한됩니다') : null
+        ),
+        React.createElement('div', { style: { padding:'0 12px' } },
+          React.createElement('div', { style: { fontSize:11, fontWeight:600, color:'var(--t3)', textTransform:'uppercase', letterSpacing:'.05em', marginBottom:8, padding:'0 4px' } }, '신청 가능 혜택'),
+          React.createElement('div', { style: { padding:'9px 10px', borderRadius:6, background:'var(--al)', color:'var(--accent)', fontWeight:700, fontSize:13, marginBottom:2 } }, '프리미엄 C1'),
+          ['골드박스 중단배너','ROS 배너','쿠팡 Live','App Push'].map(n =>
+            React.createElement('div', { key: n, style: { display:'flex', justifyContent:'space-between', padding:'9px 10px', color:'var(--t3)', fontSize:13 } },
+              React.createElement('span', null, n),
+              React.createElement('span', { style: { fontSize:10, background:'var(--s2)', color:'var(--t3)', padding:'2px 6px', borderRadius:20 } }, '준비중')
+            )
+          )
+        )
+      ),
+      React.createElement('div', { style: { padding:'16px 16px 20px' } },
+        React.createElement('button', { onClick: onLogout, style: { width:'100%', padding:9, borderRadius:6, background:'var(--s2)', color:'var(--t2)', fontSize:13, fontWeight:500 } }, '로그아웃')
+      )
+    ),
+    // Main
+    React.createElement('main', { style: { flex:1, overflowY:'auto' } },
+      React.createElement('div', { style: { padding:32, maxWidth:960, margin:'0 auto' } },
+        React.createElement('div', { style: { display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom:24 } },
+          React.createElement('div', null,
+            React.createElement('h1', { style: { fontSize:22, fontWeight:700, marginBottom:4 } }, '프리미엄 C1 신청'),
+            React.createElement('p', { style: { color:'var(--t2)', fontSize:13 } }, '희망 날짜를 선택하고 구좌 유형을 선택하세요')
+          ),
+          myApps.length > 0 ? React.createElement('div', { style: { background:'var(--al)', borderRadius:'var(--r)', padding:'8px 16px', fontSize:13, fontWeight:600, color:'var(--accent)' } }, myApps.length + '건 신청됨') : null
+        ),
+        !canApply ? React.createElement('div', { style: { background:'var(--warnl)', color:'var(--warn)', padding:'12px 16px', borderRadius:'var(--r)', marginBottom:12, fontSize:13, fontWeight:500 } }, '\u26a0\ufe0f 약정 미달성 상태입니다. 신청이 불가능합니다.') : null,
+        !isInOpenPeriod ? React.createElement('div', { style: { background:'var(--errl)', color:'var(--err)', padding:'12px 16px', borderRadius:'var(--r)', marginBottom:12, fontSize:13, fontWeight:500 } },
+          openPeriod && openPeriod.s ? '\uD83D\uDD12 신청 기간이 아닙니다. (' + openPeriod.s.replace('T',' ') + ' ~ ' + openPeriod.e.replace('T',' ') + ')' : '\uD83D\uDD12 신청 기간이 설정되지 않았습니다.'
+        ) : (openPeriod && openPeriod.e ? React.createElement('div', { style: { background:'var(--okl)', color:'var(--ok)', padding:'10px 16px', borderRadius:'var(--r)', marginBottom:12, fontSize:12, fontWeight:500 } },
+          '\u2705 신청 가능 기간: ' + openPeriod.s.replace('T',' ') + ' ~ ' + openPeriod.e.replace('T',' ')
+        ) : null),
+
+        React.createElement('div', { style: { display:'flex', gap:24, alignItems:'flex-start' } },
+          // Calendar
+          React.createElement('div', { style: { flex:1, background:'var(--surface)', borderRadius:'var(--rl)', padding:24, boxShadow:'var(--sh)' } },
+            React.createElement('div', { style: { display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:20 } },
+              React.createElement('button', { onClick: () => setMonth(m => new Date(m.getFullYear(), m.getMonth()-1, 1)), style: { width:32, height:32, borderRadius:8, background:'var(--s2)', fontSize:20, display:'flex', alignItems:'center', justifyContent:'center' } }, '\u2039'),
+              React.createElement('span', { style: { fontWeight:700, fontSize:16 } }, y + '\ub144 ' + (mo+1) + '\uc6d4'),
+              React.createElement('button', { onClick: () => setMonth(m => new Date(m.getFullYear(), m.getMonth()+1, 1)), style: { width:32, height:32, borderRadius:8, background:'var(--s2)', fontSize:20, display:'flex', alignItems:'center', justifyContent:'center' } }, '\u203a')
+            ),
+            React.createElement('div', { style: { display:'grid', gridTemplateColumns:'repeat(7,1fr)', gap:4 } },
+              DOW.map((d, i) => React.createElement('div', { key: d, style: { textAlign:'center', fontSize:11, fontWeight:600, paddingBottom:8, color: i===0?'#ef4444':i===6?'#3b82f6':'var(--t3)' } }, d)),
+              Array.from({ length: firstDow }).map((_, i) => React.createElement('div', { key: 'e'+i })),
+              days.map(date => React.createElement(CalCell, { key: toDS(date), date }))
+            ),
+            React.createElement('div', { style: { display:'flex', gap:16, marginTop:16, flexWrap:'wrap' } },
+              [['#bfdbfe','100% 잔여'],['#bbf7d0','50% 잔여'],['#d1d5db','마감'],['var(--al)','신청완료']].map(([color, label]) =>
+                React.createElement('div', { key: label, style: { display:'flex', alignItems:'center', gap:6, fontSize:11, color:'var(--t2)' } },
+                  React.createElement('div', { style: { width:12, height:12, borderRadius:3, background: color, border: label==='신청완료' ? '1.5px solid var(--accent)' : 'none' } }),
+                  label
+                )
+              )
+            )
+          ),
+          // Right Panel
+          React.createElement('div', { style: { width:260, background:'var(--surface)', borderRadius:'var(--rl)', padding:20, boxShadow:'var(--sh)', flexShrink:0 } },
+            sel && selInfo ?
+              React.createElement('div', null,
+                React.createElement('div', { style: { fontWeight:700, fontSize:17, marginBottom:16 } }, fmtDate(sel)),
+                // Slot status
+                React.createElement('div', { style: { border:'1px solid var(--border)', borderRadius:'var(--r)', overflow:'hidden', marginBottom:16 } },
+                  React.createElement('div', { style: { background:'var(--s2)', padding:'8px 12px', fontSize:11, fontWeight:600, color:'var(--t2)', textTransform:'uppercase', letterSpacing:'.04em' } }, '구좌 현황'),
+                  React.createElement('div', { style: { padding:'10px 12px' } },
+                    React.createElement('div', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', marginBottom:6 } }, '100% (2슬롯)'),
+                    React.createElement('div', { style: { display:'flex', gap:4, flexWrap:'wrap' } },
+                      selInfo.apps.filter(a => a.type === '100%').length === 0
+                        ? React.createElement('span', { style: { fontSize:11, background:'var(--okl)', color:'var(--ok)', padding:'2px 8px', borderRadius:20, fontWeight:500 } }, '비어있음')
+                        : selInfo.apps.filter(a => a.type === '100%').map(a => React.createElement('span', { key: a.id, style: { fontSize:11, background:'var(--errl)', color:'var(--err)', padding:'2px 8px', borderRadius:20, fontWeight:500 } }, a.name))
+                    )
+                  ),
+                  React.createElement('div', { style: { height:1, background:'var(--border)' } }),
+                  React.createElement('div', { style: { padding:'10px 12px' } },
+                    React.createElement('div', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', marginBottom:6 } }, '50% x2 (각 1슬롯)'),
+                    React.createElement('div', { style: { display:'flex', gap:4, flexWrap:'wrap' } },
+                      selInfo.apps.filter(a => a.type === '50%').length === 0
+                        ? React.createElement('span', { style: { fontSize:11, background:'var(--okl)', color:'var(--ok)', padding:'2px 8px', borderRadius:20, fontWeight:500 } }, '비어있음')
+                        : selInfo.apps.filter(a => a.type === '50%').map(a => React.createElement('span', { key: a.id, style: { fontSize:11, background:'var(--errl)', color:'var(--err)', padding:'2px 8px', borderRadius:20, fontWeight:500 } }, a.name))
+                    )
+                  ),
+                  React.createElement('div', { style: { height:1, background:'var(--border)' } }),
+                  React.createElement('div', { style: { padding:'8px 12px', background:'var(--bg)', display:'flex', justifyContent:'space-between', fontSize:12 } },
+                    React.createElement('span', { style: { color:'var(--t2)' } }, '잔여 슬롯'),
+                    React.createElement('strong', { style: { color: selInfo.rem === 0 ? 'var(--err)' : 'var(--ok)' } }, selInfo.rem + '/' + selInfo.max)
+                  )
+                ),
+                // Type select
+                React.createElement('div', { style: { marginBottom:16 } },
+                  React.createElement('div', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', marginBottom:10 } }, '구좌 유형 선택'),
+                  React.createElement('div', { style: { display:'flex', gap:8 } },
+                    selInfo.ok100 ? React.createElement('button', {
+                      onClick: () => setStype('100%'),
+                      style: { flex:1, padding:'12px 8px', borderRadius:'var(--r)', textAlign:'center',
+                        border: '2px solid ' + (stype==='100%' ? 'var(--accent)' : 'var(--border)'),
+                        background: stype==='100%' ? 'var(--al)' : '#fff' }
+                    }, React.createElement('div', { style: { fontWeight:700, fontSize:16, marginBottom:2 } }, '100%'),
+                      React.createElement('div', { style: { fontSize:11, color:'var(--t3)' } }, '2슬롯')) : null,
+                    selInfo.ok50 ? React.createElement('button', {
+                      onClick: () => setStype('50%'),
+                      style: { flex:1, padding:'12px 8px', borderRadius:'var(--r)', textAlign:'center',
+                        border: '2px solid ' + (stype==='50%' ? 'var(--accent)' : 'var(--border)'),
+                        background: stype==='50%' ? 'var(--al)' : '#fff' }
+                    }, React.createElement('div', { style: { fontWeight:700, fontSize:16, marginBottom:2 } }, '50%'),
+                      React.createElement('div', { style: { fontSize:11, color:'var(--t3)' } }, '1슬롯')) : null,
+                    !selInfo.ok100 && !selInfo.ok50 ? React.createElement('div', { style: { flex:1, background:'var(--s2)', color:'var(--t3)', padding:'12px', borderRadius:'var(--r)', fontSize:12, textAlign:'center' } }, '마감') : null
+                  )
+                ),
+                React.createElement('button', {
+                  disabled: !stype, onClick: applyBtn,
+                  style: { width:'100%', padding:13, background: stype ? 'var(--accent)' : 'var(--border)', color:'#fff', borderRadius:6, fontWeight:700, fontSize:14, marginBottom:8, cursor: stype ? 'pointer' : 'not-allowed' }
+                }, '신청하기'),
+                React.createElement('button', {
+                  onClick: () => { setSel(null); setStype(null); },
+                  style: { width:'100%', padding:10, background:'none', color:'var(--t3)', borderRadius:6, fontSize:13 }
+                }, '선택 취소')
+              )
+            :
+              React.createElement('div', { style: { textAlign:'center', padding:'40px 0' } },
+                React.createElement('div', { style: { fontSize:36, marginBottom:12 } }, '\ud83d\udcc5'),
+                React.createElement('div', { style: { fontWeight:600, marginBottom:6 } }, '날짜를 선택하세요'),
+                React.createElement('div', { style: { fontSize:11, color:'var(--t3)', lineHeight:1.6 } }, '파란 막대: 100% 잔여', React.createElement('br'), '초록 막대: 50% 잔여')
+              ),
+            // My apps
+            myApps.length > 0 ? React.createElement('div', { style: { marginTop:24, borderTop:'1px solid var(--border)', paddingTop:16 } },
+              React.createElement('div', { style: { fontSize:11, fontWeight:700, color:'var(--t3)', marginBottom:10, textTransform:'uppercase', letterSpacing:'.05em' } }, '나의 신청 현황'),
+              myApps.map(app => React.createElement('div', { key: app.id, style: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'10px 0', borderBottom:'1px solid var(--border)' } },
+                React.createElement('div', null,
+                  React.createElement('div', { style: { fontWeight:600, fontSize:13 } }, fmtDate(app.date)),
+                  React.createElement('div', { style: { fontSize:11, color:'var(--t2)' } }, app.type + ' 구좌')
+                ),
+                React.createElement('button', {
+                  onClick: () => setCanxModal({ date: app.date, apps: [app] }),
+                  style: { fontSize:11, color:'var(--err)', background:'var(--errl)', padding:'4px 10px', borderRadius:20, fontWeight:600 }
+                }, '취소')
+              ))
+            ) : null
+          )
+        )
+      )
+    ),
+    // Modals
+    confModal ? React.createElement(Modal, { onClose: () => setConfModal(null) },
+      React.createElement('div', { style: { fontWeight:700, fontSize:18, marginBottom:20 } }, '신청 확인'),
+      [['날짜', fmtDate(confModal.date)], ['구좌', confModal.type], ['혜택', '프리미엄 C1']].map(([k, v]) =>
+        React.createElement('div', { key: k, style: { display:'flex', justifyContent:'space-between', padding:'8px 0', borderBottom:'1px solid var(--border)', fontSize:14 } },
+          React.createElement('span', { style: { color:'var(--t2)' } }, k),
+          React.createElement('strong', null, v)
+        )
+      ),
+      React.createElement('div', { style: { background:'var(--al)', color:'var(--accent)', padding:'10px 12px', borderRadius:6, fontSize:12, margin:'16px 0' } }, '신청 기간 내 취소 후 재신청이 가능합니다.'),
+      React.createElement('div', { style: { display:'flex', gap:8 } },
+        React.createElement('button', { onClick: () => setConfModal(null), style: { flex:1, padding:11, borderRadius:6, background:'var(--s2)', color:'var(--t2)', fontWeight:600, fontSize:14 } }, '취소'),
+        React.createElement('button', { onClick: doApply, style: { flex:1, padding:11, borderRadius:6, background:'var(--accent)', color:'#fff', fontWeight:600, fontSize:14 } }, '신청 완료')
+      )
+    ) : null,
+    canxModal ? React.createElement(Modal, { onClose: () => setCanxModal(null) },
+      React.createElement('div', { style: { fontWeight:700, fontSize:18, marginBottom:16 } }, '신청 취소'),
+      canxModal.apps.map(app => React.createElement('div', { key: app.id, style: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'10px 0', borderBottom:'1px solid var(--border)', marginBottom:8 } },
+        React.createElement('div', null,
+          React.createElement('div', { style: { fontWeight:600 } }, fmtDate(app.date)),
+          React.createElement('div', { style: { fontSize:11, color:'var(--t2)' } }, app.type + ' 구좌')
+        ),
+        React.createElement('button', { onClick: () => doCancel(app.id), style: { padding:'8px 16px', borderRadius:6, background:'var(--accent)', color:'#fff', fontWeight:600, fontSize:14 } }, '취소하기')
+      )),
+      React.createElement('button', { onClick: () => setCanxModal(null), style: { width:'100%', marginTop:8, padding:11, borderRadius:6, background:'var(--s2)', color:'var(--t2)', fontWeight:600, fontSize:14 } }, '닫기')
+    ) : null,
+    toast ? React.createElement(Toast, { msg: toast.msg, isErr: toast.isErr }) : null
+  );
+}
+
+// ── 어드민 ──
+function AdminPage({ onLogout }) {
+  const [tab, setTab] = useState(0);
+  const TABS = ['회원 관리', '벤더 관리', '일정 관리', '신청 현황'];
+  const panels = [AdminUsers, AdminVendors, AdminSchedule, AdminApps];
+  const Panel = panels[tab];
+  return React.createElement('div', { style: { display:'flex', minHeight:'100vh' } },
+    React.createElement('aside', { style: { width:200, background:'var(--surface)', borderRight:'1px solid var(--border)', padding:'20px 12px', display:'flex', flexDirection:'column', gap:4, position:'sticky', top:0, height:'100vh' } },
+      React.createElement('div', { style: { display:'flex', alignItems:'center', gap:10, marginBottom:24, padding:'0 8px' } },
+        React.createElement('span', { style: { width:32, height:32, background:'var(--accent)', color:'#fff', borderRadius:8, display:'flex', alignItems:'center', justifyContent:'center', fontWeight:700, fontSize:12 } }, 'CP'),
+        React.createElement('span', { style: { fontWeight:700, fontSize:15 } }, '관리자')
+      ),
+      TABS.map((t, i) =>
+        React.createElement('button', { key: t, onClick: () => setTab(i), style: { width:'100%', padding:'9px 12px', borderRadius:6, background: tab===i ? 'var(--al)' : 'none', color: tab===i ? 'var(--accent)' : 'var(--t2)', fontWeight: tab===i ? 700 : 500, fontSize:13, textAlign:'left' } }, t)
+      ),
+      React.createElement('button', { onClick: onLogout, style: { marginTop:'auto', width:'100%', padding:'9px 12px', borderRadius:6, background:'var(--s2)', color:'var(--t3)', fontSize:13, textAlign:'left' } }, '로그아웃')
+    ),
+    React.createElement('main', { style: { flex:1, overflowY:'auto', background:'var(--bg)' } },
+      React.createElement(Panel)
+    )
+  );
+}
+
+function ASec({ title, children }) {
+  return React.createElement('div', { style: { padding:32 } },
+    React.createElement('h1', { style: { fontSize:22, fontWeight:700, marginBottom:24 } }, title),
+    children
+  );
+}
+function ASubT({ children, mt }) {
+  return React.createElement('div', { style: { fontSize:12, fontWeight:700, color:'var(--t2)', marginBottom:10, textTransform:'uppercase', letterSpacing:'.04em', marginTop: mt || 0 } }, children);
+}
+function ATable({ cols, children }) {
+  return React.createElement('div', { style: { overflowX:'auto', borderRadius:'var(--r)', border:'1px solid var(--border)', marginBottom:16 } },
+    React.createElement('table', { style: { width:'100%', borderCollapse:'collapse' } },
+      React.createElement('thead', null, React.createElement('tr', null, cols.map(c => React.createElement('th', { key: c, style: { background:'var(--s2)', padding:'10px 14px', textAlign:'left', fontSize:11, fontWeight:700, color:'var(--t2)', textTransform:'uppercase', letterSpacing:'.04em', whiteSpace:'nowrap' } }, c)))),
+      React.createElement('tbody', null, children)
+    )
+  );
+}
+function TD({ children, style }) { return React.createElement('td', { style: { padding:'11px 14px', borderTop:'1px solid var(--border)', fontSize:13, background:'#fff', ...style } }, children); }
+function AB({ c, onClick, children }) {
+  const m = { success:{bg:'var(--okl)',c:'var(--ok)'}, danger:{bg:'var(--errl)',c:'var(--err)'}, primary:{bg:'var(--al)',c:'var(--accent)'}, def:{bg:'var(--s2)',c:'var(--t2)'} };
+  const s = m[c] || m.def;
+  return React.createElement('button', { onClick, style: { padding:'4px 10px', borderRadius:20, fontSize:11, fontWeight:600, background:s.bg, color:s.c } }, children);
+}
+function SBadge({ s }) {
+  const m = { approved:{l:'승인',c:'var(--ok)',bg:'var(--okl)'}, pending:{l:'대기',c:'var(--warn)',bg:'var(--warnl)'}, rejected:{l:'거절',c:'var(--err)',bg:'var(--errl)'} };
+  const v = m[s] || m.pending;
+  return React.createElement('span', { style: { fontSize:11, padding:'2px 8px', borderRadius:20, fontWeight:600, background:v.bg, color:v.c } }, v.l);
+}
+
+function AdminUsers() {
+  const [users, setU] = useState([]);
+  const r = () => setU(db.users());
+  useEffect(() => { r(); }, []);
+  const upd = (id, status) => { db.setUsers(db.users().map(u => u.id === id ? {...u, status} : u)); r(); };
+  const pending = users.filter(u => u.status === 'pending' && u.role === 'vendor');
+  const rest = users.filter(u => u.status !== 'pending' && u.role === 'vendor');
+  return React.createElement(ASec, { title:'회원 관리' },
+    pending.length > 0 ? React.createElement('div', null,
+      React.createElement(ASubT, null, '승인 대기 (' + pending.length + ')'),
+      React.createElement(ATable, { cols:['아이디','업체명','상태','처리'] },
+        pending.map(u => React.createElement('tr', { key: u.id },
+          React.createElement(TD, null, u.id),
+          React.createElement(TD, null, u.name || '-'),
+          React.createElement(TD, null, React.createElement(SBadge, { s:'pending' })),
+          React.createElement(TD, null,
+            React.createElement('div', { style: { display:'flex', gap:6 } },
+              React.createElement(AB, { c:'success', onClick: () => upd(u.id,'approved') }, '승인'),
+              React.createElement(AB, { c:'danger', onClick: () => upd(u.id,'rejected') }, '거절')
+            )
+          )
+        ))
+      )
+    ) : null,
+    React.createElement(ASubT, { mt: pending.length > 0 ? 24 : 0 }, '전체 벤더 계정'),
+    React.createElement(ATable, { cols:['아이디','업체명','상태','처리'] },
+      rest.map(u => React.createElement('tr', { key: u.id },
+        React.createElement(TD, null, u.id),
+        React.createElement(TD, null, u.name || u.id),
+        React.createElement(TD, null, React.createElement(SBadge, { s: u.status })),
+        React.createElement(TD, null, u.status !== 'approved' ? React.createElement(AB, { c:'success', onClick: () => upd(u.id,'approved') }, '승인') : null)
+      ))
+    )
+  );
+}
+
+function AdminVendors() {
+  const [vendors, setV] = useState([]);
+  const [ed, setEd] = useState(null);
+  useEffect(() => { setV(db.vendors()); }, []);
+  function save() {
+    const v = db.vendors().map(x => x.vid === ed.vid ? ed : x);
+    db.setVendors(v); setV(v); setEd(null);
+  }
+  const inp = { border:'1.5px solid var(--border)', borderRadius:'var(--r)', padding:'8px 10px', fontSize:13, background:'#fff', width:'100%' };
+  return React.createElement(ASec, { title:'벤더 관리' },
+    React.createElement(ATable, { cols:['업체명','등급','달성','C1 100%','C1 50%','수정'] },
+      vendors.map(v => React.createElement('tr', { key: v.vid },
+        React.createElement(TD, null, v.name),
+        React.createElement(TD, null, React.createElement('span', { style: { fontWeight:600, color: GRADE[v.grade]?.c || '#333', textTransform:'capitalize' } }, v.grade)),
+        React.createElement(TD, null, React.createElement('span', { style: { fontWeight:600, color: ACHIEVE[v.color]?.c || '#333' } }, v.color)),
+        React.createElement(TD, null, v.c1?.q100 ?? '-'),
+        React.createElement(TD, null, v.c1?.q50 ?? '-'),
+        React.createElement(TD, null, React.createElement(AB, { c:'primary', onClick: () => setEd({ ...v, c1: { ...(v.c1 || {q100:0,q50:0}) } }) }, '수정'))
+      ))
+    ),
+    ed ? React.createElement(Modal, { onClose: () => setEd(null) },
+      React.createElement('div', { style: { fontWeight:700, fontSize:18, marginBottom:20 } }, ed.name + ' 수정'),
+      React.createElement('div', { style: { display:'grid', gridTemplateColumns:'1fr 1fr', gap:16, marginBottom:20 } },
+        React.createElement('div', null,
+          React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:4 } }, '등급'),
+          React.createElement('select', { style: inp, value: ed.grade, onChange: e => setEd(p => ({...p, grade: e.target.value})) },
+            ['platinum','gold','goldlite','silver','bronze'].map(g => React.createElement('option', { key: g, value: g }, g))
+          )
+        ),
+        React.createElement('div', null,
+          React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:4 } }, '달성 색상'),
+          React.createElement('select', { style: inp, value: ed.color, onChange: e => setEd(p => ({...p, color: e.target.value})) },
+            ['green','orange','red'].map(c => React.createElement('option', { key: c, value: c }, c))
+          )
+        ),
+        React.createElement('div', null,
+          React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:4 } }, 'C1 100% 한도'),
+          React.createElement('input', { type:'number', style: inp, min:0, value: ed.c1?.q100 ?? 0, onChange: e => setEd(p => ({...p, c1: {...p.c1, q100: +e.target.value}})) })
+        ),
+        React.createElement('div', null,
+          React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:4 } }, 'C1 50% 한도'),
+          React.createElement('input', { type:'number', style: inp, min:0, value: ed.c1?.q50 ?? 0, onChange: e => setEd(p => ({...p, c1: {...p.c1, q50: +e.target.value}})) })
+        )
+      ),
+      React.createElement('div', { style: { display:'flex', gap:8 } },
+        React.createElement('button', { onClick: () => setEd(null), style: { flex:1, padding:11, borderRadius:6, background:'var(--s2)', color:'var(--t2)', fontWeight:600 } }, '취소'),
+        React.createElement('button', { onClick: save, style: { flex:1, padding:11, borderRadius:6, background:'var(--accent)', color:'#fff', fontWeight:600 } }, '저장')
+      )
+    ) : null
+  );
+}
+
+const GRADE_ORDER = ['platinum','gold','goldlite','silver','bronze'];
+const GRADE_LABELS = { platinum:'Platinum', gold:'Gold', goldlite:'Gold Lite', silver:'Silver', bronze:'Bronze' };
+
+function AdminSchedule() {
+  const [sch, setSch] = useState(null);
+  // 날짜 범위 추가
+  const [range, setRange] = useState({ from:'', to:'', max:4, grades:['platinum','gold','goldlite','silver'] });
+  // 편집 중인 슬롯 (접근 등급 변경용)
+  const [editSlot, setEditSlot] = useState(null);
+
+  useEffect(() => {
+    let s = db.sched();
+    if (!s.gradeOpen) s.gradeOpen = {platinum:{s:'',e:''},gold:{s:'',e:''},goldlite:{s:'',e:''},silver:{s:'',e:''},bronze:{s:'',e:''}};
+    setSch(s);
+  }, []);
+
+  const save = s => { db.setSched(s); setSch({...s}); };
+
+  function addRange() {
+    if (!range.from || !range.to || range.from > range.to) return;
+    const existing = new Set((sch.slots||[]).map(s => s.date));
+    const newSlots = [];
+    let cur = new Date(range.from + 'T00:00:00');
+    const end = new Date(range.to + 'T00:00:00');
+    while (cur <= end) {
+      const ds = toDS(cur);
+      if (!existing.has(ds)) newSlots.push({ date: ds, grades: [...range.grades], max: range.max });
+      cur.setDate(cur.getDate() + 1);
+    }
+    if (newSlots.length === 0) return;
+    const merged = [...(sch.slots||[]), ...newSlots].sort((a,b) => a.date.localeCompare(b.date));
+    save({...sch, slots: merged});
+    setRange(p => ({...p, from:'', to:''}));
+  }
+
+  function toggleGradeInRange(g) {
+    setRange(p => {
+      const has = p.grades.includes(g);
+      return {...p, grades: has ? p.grades.filter(x=>x!==g) : [...p.grades, g]};
+    });
+  }
+
+  function toggleGradeInSlot(g) {
+    setEditSlot(p => {
+      const has = p.grades.includes(g);
+      return {...p, grades: has ? p.grades.filter(x=>x!==g) : [...p.grades, g]};
+    });
+  }
+
+  function saveSlotEdit() {
+    save({...sch, slots: sch.slots.map(s => s.date===editSlot.date ? editSlot : s)});
+    setEditSlot(null);
+  }
+
+  const inp = { border:'1.5px solid var(--border)', borderRadius:'var(--r)', padding:'8px 10px', fontSize:13, background:'#fff' };
+  const gradeChk = (g, selected, onToggle) => React.createElement('label', {
+    key: g,
+    style: { display:'flex', alignItems:'center', gap:5, cursor:'pointer', fontSize:12,
+      padding:'4px 10px', borderRadius:20,
+      background: selected.includes(g) ? 'var(--al)' : 'var(--s2)',
+      color: selected.includes(g) ? 'var(--accent)' : 'var(--t2)',
+      fontWeight: selected.includes(g) ? 600 : 400, userSelect:'none' }
+  },
+    React.createElement('input', { type:'checkbox', checked: selected.includes(g), onChange: () => onToggle(g), style: { display:'none' } }),
+    GRADE_LABELS[g]
+  );
+
+  if (!sch) return null;
+  const go = sch.gradeOpen || {};
+
+  return React.createElement(ASec, { title:'일정 관리' },
+
+    // ── 등급별 신청 오픈 기간 ──
+    React.createElement(ASubT, null, '등급별 신청 오픈 기간'),
+    React.createElement('div', { style: { background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'var(--r)', overflow:'hidden', marginBottom:32 } },
+      React.createElement('div', { style: { display:'grid', gridTemplateColumns:'140px 1fr 1fr', background:'var(--s2)', padding:'8px 16px', fontSize:11, fontWeight:700, color:'var(--t2)', textTransform:'uppercase', letterSpacing:'.04em', gap:16 } },
+        React.createElement('span', null, '등급'),
+        React.createElement('span', null, '신청 시작'),
+        React.createElement('span', null, '신청 종료')
+      ),
+      GRADE_ORDER.map((g, i) => React.createElement('div', {
+        key: g,
+        style: { display:'grid', gridTemplateColumns:'140px 1fr 1fr', gap:16, padding:'10px 16px',
+          borderTop: i===0 ? 'none' : '1px solid var(--border)', alignItems:'center', background:'#fff' }
+      },
+        React.createElement('div', { style: { display:'flex', alignItems:'center', gap:8 } },
+          React.createElement('span', { style: { fontSize:12, fontWeight:600, color: GRADE[g]?.c || '#333' } }, GRADE_LABELS[g])
+        ),
+        React.createElement('input', { type:'datetime-local', style: {...inp, width:'100%'}, value: go[g]?.s || '',
+          onChange: e => save({...sch, gradeOpen:{...go, [g]:{...go[g], s:e.target.value}}}) }),
+        React.createElement('input', { type:'datetime-local', style: {...inp, width:'100%'}, value: go[g]?.e || '',
+          onChange: e => save({...sch, gradeOpen:{...go, [g]:{...go[g], e:e.target.value}}}) })
+      ))
+    ),
+
+    // ── 날짜 범위 일괄 추가 ──
+    React.createElement(ASubT, null, '날짜별 C1 구좌'),
+    React.createElement('div', { style: { background:'var(--surface)', border:'1px solid var(--border)', borderRadius:'var(--r)', padding:16, marginBottom:16 } },
+      React.createElement('div', { style: { fontSize:12, fontWeight:700, color:'var(--t2)', marginBottom:12 } }, '기간 일괄 추가'),
+      React.createElement('div', { style: { display:'flex', gap:12, flexWrap:'wrap', alignItems:'flex-end' } },
+        React.createElement('div', null,
+          React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:4 } }, '시작일'),
+          React.createElement('input', { type:'date', style: inp, value: range.from, onChange: e => setRange(p=>({...p,from:e.target.value})) })
+        ),
+        React.createElement('div', null,
+          React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:4 } }, '종료일'),
+          React.createElement('input', { type:'date', style: inp, value: range.to, onChange: e => setRange(p=>({...p,to:e.target.value})) })
+        ),
+        React.createElement('div', null,
+          React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:4 } }, '슬롯'),
+          React.createElement('select', { style: inp, value: range.max, onChange: e => setRange(p=>({...p,max:+e.target.value})) },
+            React.createElement('option', {value:2}, '2슬롯'),
+            React.createElement('option', {value:4}, '4슬롯')
+          )
+        ),
+        React.createElement('button', { onClick: addRange, style: { padding:'8px 16px', borderRadius:'var(--r)', background:'var(--accent)', color:'#fff', fontWeight:700, fontSize:13, cursor:'pointer', whiteSpace:'nowrap' } }, '일괄 추가')
+      ),
+      React.createElement('div', { style: { marginTop:12 } },
+        React.createElement('label', { style: { fontSize:11, fontWeight:600, color:'var(--t2)', display:'block', marginBottom:8 } }, '접근 가능 등급'),
+        React.createElement('div', { style: { display:'flex', gap:6, flexWrap:'wrap' } },
+          GRADE_ORDER.map(g => gradeChk(g, range.grades, toggleGradeInRange))
+        )
+      )
+    ),
+
+    // ── 날짜 목록 ──
+    React.createElement(ATable, { cols:['날짜','접근 등급','최대슬롯','슬롯 조정','수정','삭제'] },
+      (sch.slots || []).map(sl => React.createElement('tr', { key: sl.date },
+        React.createElement(TD, null, fmtDate(sl.date)),
+        React.createElement(TD, { style:{fontSize:11} },
+          React.createElement('div', { style: { display:'flex', gap:4, flexWrap:'wrap' } },
+            sl.grades.map(g => React.createElement('span', { key: g, style: { padding:'2px 6px', borderRadius:20, fontSize:10, fontWeight:600, background: GRADE[g]?.bg || '#f3f4f6', color: GRADE[g]?.c || '#333' } }, GRADE_LABELS[g]))
+          )
+        ),
+        React.createElement(TD, null, React.createElement('strong', null, sl.max)),
+        React.createElement(TD, null,
+          React.createElement('div', { style: { display:'flex', gap:4 } },
+            [2,4].map(n => React.createElement(AB, { key:n, c: sl.max===n?'primary':'def', onClick: () => save({...sch, slots: sch.slots.map(s=>s.date===sl.date?{...s,max:n}:s)}) }, n+'슬롯'))
+          )
+        ),
+        React.createElement(TD, null, React.createElement(AB, { c:'primary', onClick: () => setEditSlot({...sl}) }, '수정')),
+        React.createElement(TD, null, React.createElement(AB, { c:'danger', onClick: () => save({...sch, slots: sch.slots.filter(s=>s.date!==sl.date)}) }, '삭제'))
+      ))
+    ),
+
+    // ── 슬롯 수정 모달 ──
+    editSlot ? React.createElement(Modal, { onClose: () => setEditSlot(null) },
+      React.createElement('div', { style: { fontWeight:700, fontSize:17, marginBottom:16 } }, fmtDate(editSlot.date) + ' 수정'),
+      React.createElement('div', { style: { marginBottom:16 } },
+        React.createElement('div', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', marginBottom:8 } }, '접근 가능 등급'),
+        React.createElement('div', { style: { display:'flex', gap:6, flexWrap:'wrap' } },
+          GRADE_ORDER.map(g => gradeChk(g, editSlot.grades, toggleGradeInSlot))
+        )
+      ),
+      React.createElement('div', { style: { marginBottom:20 } },
+        React.createElement('div', { style: { fontSize:12, fontWeight:600, color:'var(--t2)', marginBottom:8 } }, '최대 슬롯'),
+        React.createElement('div', { style: { display:'flex', gap:8 } },
+          [2,4].map(n => React.createElement('button', { key:n, onClick: () => setEditSlot(p=>({...p,max:n})),
+            style: { flex:1, padding:'10px', borderRadius:'var(--r)', fontWeight:700, fontSize:14, cursor:'pointer',
+              border: '2px solid ' + (editSlot.max===n?'var(--accent)':'var(--border)'),
+              background: editSlot.max===n?'var(--al)':'#fff', color: editSlot.max===n?'var(--accent)':'var(--t2)' } }, n + '슬롯'))
+        )
+      ),
+      React.createElement('div', { style: { display:'flex', gap:8 } },
+        React.createElement('button', { onClick: () => setEditSlot(null), style: { flex:1, padding:11, borderRadius:'var(--r)', background:'var(--s2)', color:'var(--t2)', fontWeight:600, fontSize:14 } }, '취소'),
+        React.createElement('button', { onClick: saveSlotEdit, style: { flex:1, padding:11, borderRadius:'var(--r)', background:'var(--accent)', color:'#fff', fontWeight:600, fontSize:14 } }, '저장')
+      )
+    ) : null
+  );
+}
+
+function AdminApps() {
+  const [apps, setA] = useState([]);
+  const r = () => setA(db.apps());
+  useEffect(() => { r(); }, []);
+  const cancel = id => { db.setApps(db.apps().filter(a => a.id !== id)); r(); };
+  const byDate = apps.reduce((acc, a) => { acc[a.date] = acc[a.date] || []; acc[a.date].push(a); return acc; }, {});
+  const slotCnt = arr => arr.reduce((n,a) => n + (a.type==='100%'?2:1), 0);
+  return React.createElement(ASec, { title:'신청 현황' },
+    Object.keys(byDate).length === 0
+      ? React.createElement('div', { style: { color:'var(--t3)', padding:24 } }, '신청 내역이 없습니다.')
+      : Object.entries(byDate).sort(([a],[b]) => a.localeCompare(b)).map(([date, dateApps]) =>
+        React.createElement('div', { key: date, style: { marginBottom:28 } },
+          React.createElement(ASubT, null, fmtDate(date) + ' — ' + slotCnt(dateApps) + '/4 슬롯'),
+          React.createElement('div', { style: { display:'flex', gap:4, marginBottom:12 } },
+            Array.from({length:4}).map((_,i) => React.createElement('div', { key: i, style: { flex:1, height:8, borderRadius:4, background: slotCnt(dateApps)>i?'var(--accent)':'var(--border)' } }))
+          ),
+          React.createElement(ATable, { cols:['업체명','구좌','신청일시','취소'] },
+            dateApps.map(app => React.createElement('tr', { key: app.id },
+              React.createElement(TD, null, React.createElement('strong', null, app.name)),
+              React.createElement(TD, null, React.createElement('span', { style: { fontSize:11, fontWeight:700, padding:'2px 8px', borderRadius:20, background: app.type==='100%'?'#dbeafe':'#dcfce7', color: app.type==='100%'?'#1d4ed8':'#15803d' } }, app.type)),
+              React.createElement(TD, { style:{fontSize:11,color:'var(--t2)'} }, fmtDT(app.at)),
+              React.createElement(TD, null, React.createElement(AB, { c:'danger', onClick: () => cancel(app.id) }, '취소'))
+            ))
+          )
+        )
+      )
+  );
+}
+
+// ── App Root ──
+function App() {
+  const { user, logout } = useAuth();
+  const [, r] = useState(0);
+  if (!user) return React.createElement(LoginPage, { onDone: () => r(n=>n+1) });
+  if (user.role === 'admin') return React.createElement(AdminPage, { onLogout: () => { logout(); r(n=>n+1); } });
+  return React.createElement(VendorPage, { onLogout: () => { logout(); r(n=>n+1); } });
+}
+
+initDB();
+ReactDOM.createRoot(document.getElementById('root')).render(
+  React.createElement(AuthProvider, null, React.createElement(App))
+);
+</script>
+</body>
+</html>
